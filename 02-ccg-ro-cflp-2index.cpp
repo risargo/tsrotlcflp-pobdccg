@@ -1,0 +1,760 @@
+//===================================================
+// Two-level facility location problem
+// Authors: Débora Ribeiro - deboralvesribeiro@gmail.com 
+//          Ricardo Camargo - risargo@gmail.com
+//          Gilberto Miranda - gilbertomirandajr@gmail.com
+// C&CG- Column and constraint generation 
+//===================================================
+
+#include <iostream> 
+#include <iomanip>
+#include <fstream>
+#include <vector>
+#include <cmath>
+#include <sstream>
+using namespace std;
+#include <ilcplex/ilocplex.h>
+#define EPSILON 1e-08
+ILOSTLBEGIN
+// ==============================================
+// data structure 
+// ==============================================
+
+typedef struct{
+    int nk;                         // potential facilities level 2 (factory)
+    int nj;                         // potential facilities level 1 (CD)
+    int ni;                         // customers (clientes)
+    int njk;
+    vector <double> d;              // demands d_i 
+    vector <double> dn;             // nominal demands dn_i
+    vector <double> dd;             // deviations demand  dd_i
+    vector <double> f1;             // fixed costs f_k
+    vector <double> f2;             // fixed costs f_j
+    vector <vector<double> > c1;    // transportation costs c1_ij
+    vector <vector<double> > c2;    // transportation costs c2_jk
+    vector <double> Q;              // maximal allowed capacity Q_k
+    vector <double> B;              // maximal allowed capacity B_j
+    int Gamma;                      // uncertainty budget 
+    double ex;
+    char name[250];
+} DAT;
+// ==============================================
+// struct of mp and sp
+// ==============================================
+typedef struct{ 
+    IloNum sup;
+    IloNum ub;
+    IloNum lb;
+    IloNum gap; 
+    IloNum maxD;
+    IloNum nl;
+    IloTimer *crono;
+    IloEnv env;                            
+    IloCplex cplex;
+    IloModel mod;                          
+    IloNumVarArray y;
+    IloNumVarArray z;
+    IloNumVarArray v;
+    IloNumVarArray x;
+    IloNumVar eta;
+    IloNumArray _z;
+    IloNumArray _y;
+    IloObjective mpof;
+    IloRangeArray constraintssystems3;
+    IloRangeArray constraintssystems4;
+    IloRangeArray constraintssystems5;
+    IloRangeArray constraintssystems6;
+    IloRangeArray constraintssystems7;
+    IloRangeArray constraintssystems8;
+    IloNumArray rhsd; 
+} MP_CPX_DAT;	
+
+typedef struct{ 
+    IloTimer *crono;
+    IloEnv env;                            
+    IloCplex cplex;
+    IloModel mod; 
+    IloNumVarArray g;
+    IloNumVarArray u;
+    IloNumVarArray w;
+    IloNumVarArray pi;
+    IloNumVarArray alfa;
+    IloNumVarArray gamma;
+    IloNumVarArray lambda;
+    IloNumArray _g;
+    IloNumArray _coef_alfa;
+    IloNumArray _coef_gamma;
+    IloNumArray _coef_lambda;  
+    IloObjective spof;
+    IloNumArray _u; 
+    IloNumArray _w;
+    IloNumArray _pi;
+    IloNumArray _alfa;
+    IloNumArray _gamma; 
+    IloNumArray _lambda;
+    IloObjective spMof;
+    IloNumArray BigM;
+    IloRangeArray constraintsBigM1;
+    IloRangeArray constraintsBigM2;
+} SP_CPX_DAT;
+
+void help();
+void read_data(char name[],DAT &d);                                       
+void create_model_mp(DAT &d, MP_CPX_DAT &mp);
+void create_model_sp(DAT &d, SP_CPX_DAT &sp);
+void create_model_spM(DAT &d, SP_CPX_DAT &spM);
+
+void solve_mp(DAT &d, MP_CPX_DAT &mp);
+void solve_sp(DAT &d, MP_CPX_DAT &mp, SP_CPX_DAT &sp, SP_CPX_DAT &spM);
+void solve_spM(DAT &d, MP_CPX_DAT &mp, SP_CPX_DAT &spM);
+
+void add_constraintssystems(DAT &d, MP_CPX_DAT &mp);
+void iniciatilization(DAT &d, MP_CPX_DAT & mp);
+void Print_solution(DAT &d,MP_CPX_DAT &mp, SP_CPX_DAT &sp);
+// ============================================================================================
+
+// main program
+// ============================================================================================
+IloNum nobb;
+IloNum totalTime;
+IloNum TimeMaster;
+IloNum TimeMasterTotal;
+IloNum TimeMasterInicial;
+IloNum iter;
+int main ( int argc,  char *argv[]){
+    // ===============
+    // dat
+    // ===============  
+    DAT d;
+    if (argc < 2){
+        help();
+    }
+    d.ex = (argc > 2) ? atof(argv[2]) : 1.0;
+    read_data(argv[1],d);
+
+    // ===============
+    // cplex environment
+    // ===============
+    MP_CPX_DAT mp;
+    SP_CPX_DAT sp;
+    SP_CPX_DAT spM;
+    
+    try {
+        IloTimer crono(mp.env);
+        mp.crono = &crono;
+        create_model_mp(d, mp);
+        create_model_sp(d, sp);
+        create_model_spM(d, spM);
+        
+        //==========
+        // inicialization
+        //==========
+        iniciatilization(d, mp);
+        crono.start();
+        // ===============
+        // main loop - ccg
+        // ===============
+        //printf("\n *** ccg *** \n");
+        while(mp.gap > EPSILON){ 
+            // ===========
+            // mp
+            // ===========
+            TimeMasterInicial = crono.getTime();
+            solve_mp(d, mp); 
+            TimeMaster = (crono.getTime() - TimeMasterInicial);
+            TimeMasterTotal += TimeMaster;
+            nobb += mp.cplex.getNnodes();
+            
+            // ===========
+            // sp
+            // ===========
+            solve_spM(d, mp, spM);
+            solve_sp(d, mp, sp, spM);
+            
+            ++mp.nl;
+            add_constraintssystems(d, mp);
+            //=========
+            // 
+            //=========
+            mp.ub = mp.ub > mp.sup ? mp.sup : mp.ub;
+            mp.gap = (mp.ub - mp.lb)/mp.ub;            
+            ++iter;
+            totalTime = crono.getTime();
+            //printf ("%5.0f |%5.0f | %8.2f | %8.2f | %8.2f | %8.2f\n",iter , nobb, mp.lb, mp.ub, 100*mp.gap, totalTime);
+
+        }        
+        Print_solution(d,mp,sp);
+    }
+    catch (IloException& ex) {                                   
+        cerr << "Error: " << ex << endl;
+    }
+    return 0;
+}
+// ============================================================================================
+// ============================================================================================
+
+// ==============================
+// function help
+// ==============================
+void help(){
+  cout << endl << endl << "exec [data file] [ex fixed costs] \n " << endl;
+  exit(1);
+}
+
+// ==============================
+// read data
+// ==============================
+void read_data(char name[], DAT &d){     
+    ifstream arq(name);
+    if (!arq.is_open()){
+            help();
+    }
+    strcpy(d.name, name);
+    arq >> d.nk;
+    arq >> d.nj;
+    arq >> d.ni;
+    d.njk = d.nj*d.nk;
+
+    //printf (" nk = %3d, nj = %3d, ni = %3d \n", d.nk, d.nj, d.ni); 
+  
+    d.f1 = vector<double>(d.nj + 1,0.0);
+    d.f2 = vector<double>(d.nk + 1,0.0);
+    d.d = vector<double>(d.ni + 1,0.0);
+    d.dn = vector<double>(d.ni + 1,0.0);
+    d.dd = vector<double>(d.ni + 1);
+    d.c1 = vector<vector <double > >(d.ni + 1,vector<double>(d.nj +1));
+    d.c2 = vector<vector <double > >(d.nj + 1,vector<double>(d.nk +1));
+    d.Q = vector<double>(d.nj + 1,0.0);
+    d.B = vector<double>(d.nk + 1,0.0);
+    
+    //Budget 
+    arq >> d.Gamma;
+    //printf (" Gamma = %3d\n", d.Gamma);           
+    for (int i = 1; i <= d.ni; i++) {
+        arq >> d.d[i];
+        d.dn[i] = d.d[i];
+        arq >> d.dd[i];
+        //printf (" d, dn, dd  = %3.2f %3.2f %3.2f \n", d.d[i],d.dn[i], d.dd[i]);         
+    } 
+
+    // fixed costs facility k
+    for (int k = 1; k <= d.nk; ++k){
+        arq >> d.f2[k];
+    }
+    
+    // fixed costs facility j
+    for (int j = 1; j <= d.nj; ++j){
+        arq >> d.f1[j];
+        //printf (" f1 = %3.2f f2 = %3.2f \n", d.f1[j],d.f2[j]);
+        
+    }    
+    // transportation costs ij;
+    for (int i = 1; i <= d.ni; ++i){
+        for (int j = 1; j <= d.nj; ++j){
+            arq >> d.c1[i][j];
+            //printf (" c1 = %3.2f \n", d.c1[i][j]);
+        }
+    }
+
+    // transportation costs jk;
+    for (int j = 1; j <= d.nj; ++j){
+        for (int k = 1; k <= d.nk; ++k){
+            arq >> d.c2[j][k];
+            //printf (" c12 = %3.2f \n", d.c2[j][k]);
+        }
+        
+    }
+
+    // capacity facility k
+    for (int k = 1; k <= d.nk; ++k){
+        arq >> d.B[k];
+        //printf (" B = %3.2f \n", d.B[k]);
+    }
+        
+    // capacity facility J
+    for (int j = 1; j <= d.nj; ++j){
+        arq >> d.Q[j];
+        //printf (" Q = %3.2f \n", d.Q[j]);        
+    }    
+
+    arq.close();
+}
+// ==============================
+// iniciatilization
+// ==============================
+void iniciatilization(DAT &d, MP_CPX_DAT & mp){
+    mp.ub = IloInfinity;    mp.lb = 0;     mp.nl = 0;    mp.gap = 1;  iter = 0;  nobb = 0; TimeMasterInicial = 0;  TimeMaster = 0; TimeMasterTotal = 0;
+}
+
+// ==============================
+// Function mp problem
+// ==============================
+void create_model_mp(DAT &d, MP_CPX_DAT &mp){
+    IloEnv env = mp.env;
+    mp.mod = IloModel(env); 
+    mp.cplex = IloCplex(mp.mod);  
+    mp.cplex.setWarning(env.getNullStream());
+    mp.cplex.setOut(env.getNullStream());
+    //mp.cplex.setParam(IloCplex::PreInd, false);       //presolve
+    mp.cplex.setParam(IloCplex::Threads,1);
+    mp.cplex.setParam(IloCplex::EpGap, 1.00e-08);       //mipgap
+    mp.cplex.setParam(IloCplex::MIPDisplay, 2);         //mipdisplay
+
+    //=========================
+    //variables  
+    //=========================   
+    mp.eta = IloNumVar(env,0.0,+IloInfinity,ILOFLOAT);
+    mp.z = IloNumVarArray(env,d.nk,0.0,1.0,ILOINT);
+    mp.y = IloNumVarArray(env,d.nj,0.0,1.0,ILOINT);
+    mp.v = IloNumVarArray(env);
+    mp.x = IloNumVarArray(env);
+
+    mp._z = IloNumArray(env,d.nk);
+    mp._y = IloNumArray(env,d.nj);
+    
+    mp.rhsd = IloNumArray(env,d.ni);
+    mp.constraintssystems3 = IloRangeArray(env);
+    mp.constraintssystems4 = IloRangeArray(env);
+    mp.constraintssystems5 = IloRangeArray(env);
+    mp.constraintssystems6 = IloRangeArray(env);
+    mp.constraintssystems7 = IloRangeArray(env);
+    mp.constraintssystems8 = IloRangeArray(env);
+
+    for(int i = 1; i <= d.ni; ++i){
+        mp.maxD += d.dn[i] + d.dd[i];
+    }
+//===============
+//obj. function- chinesempof
+//===============
+  char name[50];
+
+    //minimize ofmp : sum{j in J} f1[j] * y[j] + sum{k in K} f2[k] * z[k] + eta;
+    IloExpr xpfo(env);
+    xpfo += mp.eta;
+    for(int k = 1;  k <= d.nk; ++k){
+        xpfo += d.f2[k] * mp.z[k-1];
+    }
+    for(int j = 1;  j <= d.nj; ++j){
+        xpfo += d.f1[j] * mp.y[j-1];
+    }
+    mp.mpof = IloAdd(mp.mod, IloMinimize(env, xpfo));
+    xpfo.end();     
+    //===============
+    // constraint
+    //===============   
+    //s.t. r1mp: sum{j in J} Q[j]*y[j] >= sum{i in I}(dn[i] + dd[i]);
+    IloExpr r1mp(env);
+    for(int j = 1; j <= d.nj; ++j){
+        r1mp += d.Q[j]*mp.y[j-1];       
+    }
+        //r1mp -= mp.maxD;                      
+        mp.mod.add(r1mp >= mp.maxD);
+        r1mp.end(); 
+            
+    //s.t. r2mp: sum{k in K} B[k]*z[k] >= sum{i in I}(dn[i]+ dd[i]);
+    IloExpr r2mp(env);
+    for(int k = 1; k <= d.nk; ++k){
+        r2mp += d.B[k]*mp.z[k-1];       
+    }
+        //r2mp -= mp.maxD;                      
+        mp.mod.add(r2mp >= mp.maxD);
+        r2mp.end(); 
+}
+
+// ==============================
+//  restrictions  - mp 
+// ==============================
+void add_constraintssystems(DAT &d, MP_CPX_DAT &mp){
+    IloEnv env = mp.cplex.getEnv();
+    char name[50];
+    int hh = iter;
+
+    //s.t. r3mp{l in L}: eta >= sum{i in I, j in J} (c1[i,j])*vl[l,i,j] + sum{j in J, k in K} (c2[j,k])*xl[l,j,k];
+    IloExpr r3mp(env);
+    r3mp += mp.eta;   
+    mp.constraintssystems3.add(r3mp >= 0);
+    r3mp.end();
+        
+    //r4mp{i in I,l in L}: -sum{j in J}  vl[l,i,j] <= - (dn[i] + _g[l,i] * dd[i]); #rhsd[h,j]
+    for (int i = 1; i <= d.ni; ++i){
+        IloExpr r4mp(env);       
+        double rhs = mp.rhsd[i - 1];
+        mp.constraintssystems4.add(r4mp <= rhs);
+        r4mp.end();
+        
+    }
+    
+    //r5mp{j in J,l in L}: sum{k in K} xl[l,j,k] - sum{i in I} vl[l,i,j] >= 0;
+    for (int j = 1; j <= d.nj; ++j){
+        IloExpr r5mp(env);
+        mp.constraintssystems5.add(r5mp >= 0);
+        r5mp.end();
+    }    
+    
+    //r6mp{k in K,l in L}: -sum{j in J} xl[l,j,k] >= -B[k] * z[k];
+    for (int k = 1; k <= d.nk; ++k){
+        IloExpr r6mp(env);
+        r6mp += d.B[k]*mp.z[k-1];   
+        mp.constraintssystems6.add(r6mp >= 0);
+        r6mp.end();
+    }    
+    //r7mp{j in J,l in L}: -sum{k in K} xl[l,j,k] >= -Q[j] * y[j];
+    for (int j = 1; j <= d.nj; ++j){
+        IloExpr r7mp(env);
+        r7mp += d.Q[j]*mp.y[j-1];   
+        mp.constraintssystems7.add(r7mp >= 0);
+        r7mp.end();
+    }      
+    //r8mp{j in J, k in K,l in L}:  -xl[l,j,k] >= -B[k] * y[j];
+    for (int k = 1; k <= d.nk; ++k){   
+        for(int j = 1; j <= d.nj; ++j){
+            IloExpr r8mp(env);
+            r8mp += d.B[k]*mp.y[j-1];   
+            mp.constraintssystems8.add(r8mp >= 0);
+            r8mp.end();
+        }
+    }
+     
+    mp.mod.add(mp.constraintssystems3); 
+    mp.mod.add(mp.constraintssystems4); 
+    mp.mod.add(mp.constraintssystems5);
+    mp.mod.add(mp.constraintssystems6); 
+    mp.mod.add(mp.constraintssystems7); 
+    mp.mod.add(mp.constraintssystems8);
+    // ===============   
+    // Add x
+    // ===============  
+    
+    for (int k = 1; k <= d.nk; ++k){
+        for (int j = 1; j <= d.nj; ++j){
+            IloNumColumn newCol = mp.mpof (0.00);
+            newCol += mp.constraintssystems3[(mp.nl-1)](-1.00*d.c2[j][k]);
+            newCol += mp.constraintssystems5[(mp.nl-1)*d.nj + j-1](1.00);
+            newCol += mp.constraintssystems6[(mp.nl-1)*d.nk + k-1](-1.00);
+            newCol += mp.constraintssystems7[(mp.nl-1)*d.nj + j-1](-1.00);
+            newCol += mp.constraintssystems8[(mp.nl-1)*d.njk + d.nj*(k-1) + j-1](-1.00);
+            
+            IloNumVar newVar(newCol, 0.0, +IloInfinity,ILOFLOAT);
+            mp.mod.add(newVar);
+            mp.x.add(newVar);
+        }
+    }  
+   
+    // ===============   
+    // Add v
+    // ===============         
+
+    for (int i = 1; i <= d.ni; ++i){
+        for (int j = 1; j <= d.nj; ++j){
+            IloNumColumn newCol = mp.mpof (0.00);
+            newCol += mp.constraintssystems3[(mp.nl-1)](-1.00*d.c1[i][j]);
+            newCol += mp.constraintssystems4[(mp.nl-1)*d.ni + i-1](-1.00);
+            newCol += mp.constraintssystems5[(mp.nl-1)*d.nj + j-1](-1.00);
+
+            IloNumVar newVar(newCol, 0.0, +IloInfinity,ILOFLOAT);
+            mp.mod.add(newVar);
+            mp.v.add(newVar);
+        }
+    }    
+
+}
+ 
+// ==============================
+// Function sp problem
+// ==============================
+void create_model_sp(DAT &d, SP_CPX_DAT &sp){
+    IloEnv env = sp.env;
+    sp.mod = IloModel(env); 
+    sp.cplex = IloCplex(sp.mod);
+    sp.cplex.setWarning(env.getNullStream());
+    sp.cplex.setOut(env.getNullStream());
+    //sp.cplex.setParam(IloCplex::PreInd, false);       //presolve
+    sp.cplex.setParam(IloCplex::Threads,1);
+    sp.cplex.setParam(IloCplex::EpGap, 1.00e-08);       //mipgap
+    sp.cplex.setParam(IloCplex::MIPDisplay, 2);         //mipdisplay
+    sp.cplex.setParam(IloCplex::NumericalEmphasis,1);   //NumericalEmphasis
+    sp.cplex.setParam(IloCplex::EpMrk, 0.01); 
+    //=========================
+    //variables  
+    //=========================  
+    sp.g = IloNumVarArray(env,d.ni,0.0,1.0,ILOINT);
+    sp.u = IloNumVarArray(env,d.ni,0.0,+IloInfinity,ILOFLOAT); 
+    sp.w = IloNumVarArray(env,d.ni,0.0,+IloInfinity,ILOFLOAT);
+    sp.pi = IloNumVarArray(env,d.nj,0.0,+IloInfinity,ILOFLOAT);
+    
+    sp.alfa = IloNumVarArray(env,d.nk,0.0,+IloInfinity,ILOFLOAT);
+    sp.gamma = IloNumVarArray(env,d.nj,0.0,+IloInfinity,ILOFLOAT); 
+    sp.lambda = IloNumVarArray(env,d.njk,0.0,+IloInfinity,ILOFLOAT);
+    sp._u = IloNumArray(env,d.ni); 
+    sp._w = IloNumArray(env,d.ni);
+    sp._alfa = IloNumArray(env,d.nk);
+    sp._gamma = IloNumArray(env,d.nj); 
+    sp._lambda = IloNumArray(env,d.njk);
+   
+    sp._g = IloNumArray(env,d.ni);
+    sp.BigM = IloNumArray(env,d.ni);
+    sp._coef_alfa = IloNumArray(env,d.nk);
+    sp._coef_gamma = IloNumArray(env,d.nj);
+    sp._coef_lambda = IloNumArray(env,d.njk);
+    sp.constraintsBigM1 = IloRangeArray(env);
+    //===============
+    //obj. function- spof
+    //===============
+    //maximize ofspl: sum{i in I}(dn[i]*u[i] + dd[i]*w[i])
+    //                 - sum{k in K}B[k]*_z[k]*alfa[k]
+    //                 - sum{j in J}(Q[j]*_y[j])*gamma[j]
+    //                 - sum{j in J,k in K} B[k]*_y[j]*lambda[j,k];
+    IloExpr xpfo(env);
+    for(int i = 1; i <= d.ni; ++i){   
+        xpfo += d.dn[i]*sp.u[i-1];
+        xpfo += d.dd[i]*sp.w[i-1];
+    }
+    for(int k = 1; k <= d.nk; ++k){
+        xpfo -= sp.alfa[k-1];                               
+    }
+    for(int j = 1; j <= d.nj; ++j){
+        xpfo -= sp.gamma[j-1];
+        for(int k =1; k <= d.nk; ++k){
+            xpfo -= sp.lambda[(d.nj*(k-1)+j-1)];                           
+        }
+    }
+
+    sp.spof = IloAdd(sp.mod, IloMaximize(env, xpfo));
+    xpfo.end();    
+    //===============
+    //restriction
+    //===============   
+    //r1spl{i in I, j in J}: u[i] - pi[j] <= c1[i,j];
+    for(int i = 1; i <= d.ni; ++i){                    
+        for(int j = 1; j <= d.nj; ++j){
+            IloExpr spr1(env);  
+            spr1 += sp.u[i-1];
+            spr1 -= sp.pi[j-1];
+            spr1 -= d.c1[i][j];
+            sp.mod.add(spr1 <= 0.0);
+            spr1.end();            
+        }
+    }
+    //r2spl{ j in J, k in K}: pi[j] - alfa[k] - gamma[j] - lambda[j,k] <= c2[j,k];
+    for(int k = 1; k <= d.nk; ++k){                    
+        for(int j = 1; j <= d.nj; ++j){
+            IloExpr spr2(env);  
+            spr2 += sp.pi[j-1];
+            spr2 -= sp.alfa[k-1];
+            spr2 -= sp.gamma[j-1];
+            spr2 -= sp.lambda[d.nj*(k-1)+j-1];
+            spr2 -= d.c2[j][k];
+            sp.mod.add(spr2 <= 0.0);
+            spr2.end();            
+        }
+    }
+    //r3spl: sum{i in I}g[i] <= GAMMA;
+    IloExpr spr3(env);
+    for(int i = 1; i <= d.ni; ++i){
+        spr3 += sp.g[i-1];
+    }
+    spr3 -= d.Gamma;
+    sp.mod.add(spr3 <= 0.0);
+    spr3.end();
+    
+    //r4spl{i in I}: w[i] <= u[i];
+    for(int i = 1; i <= d.ni; ++i){
+        IloExpr spr4(env);
+        spr4 += sp.w[i-1];
+        spr4 -= sp.u[i-1];
+        sp.mod.add(spr4 <= 0.0);
+        spr4.end();                                   
+    }
+    //r5spl{i in I}: w[i] <= BigM[i]*g[i]; 
+    for(int i = 1; i <= d.ni; ++i){
+        IloExpr spr5(env);
+        spr5 += sp.w[i-1];
+        spr5 -= sp.g[i-1]; 
+        sp.constraintsBigM1.add(spr5 <= 0.0);
+        spr5.end();                                     
+    }
+    sp.mod.add(sp.constraintsBigM1);
+    /*
+    //s.t. r6spl{i in I}: w[i] >= u[i] - BigM[i]*(1-g[i]);
+    for(int i = 1; i <= d.ni; ++i){
+        IloExpr spr6(env);
+        spr6 += sp.w[i-1];
+        spr6 -= sp.u[i-1];
+        spr6 += sp.BigM[i-1]*(1-sp.g[i-1]); 
+        sp.mod.add(spr6 >= 0.0);
+        spr6.end();                                   
+    }*/
+}
+// ==============================
+// Function spM problem
+// ==============================
+void create_model_spM(DAT &d, SP_CPX_DAT &spM){
+    IloEnv env = spM.env;
+    spM.mod = IloModel(env); 
+    spM.cplex = IloCplex(spM.mod);
+    spM.cplex.setWarning(env.getNullStream());
+    spM.cplex.setOut(env.getNullStream());
+    //spM.cplex.setParam(IloCplex::PreInd, false);       //presolve
+    spM.cplex.setParam(IloCplex::Threads,1);
+    spM.cplex.setParam(IloCplex::EpGap, 1.00e-08);       //mipgap
+    spM.cplex.setParam(IloCplex::MIPDisplay, 2);         //mipdispMlay
+    spM.cplex.setParam(IloCplex::NumericalEmphasis,1);   //NumericalEmphasis
+    spM.cplex.setParam(IloCplex::EpMrk, 0.01); 
+    //=========================
+    //variables  
+    //=========================  
+    spM.u = IloNumVarArray(env,d.ni,0.0,+IloInfinity,ILOFLOAT); 
+    spM.pi = IloNumVarArray(env,d.nj,0.0,+IloInfinity,ILOFLOAT);
+    spM.alfa = IloNumVarArray(env,d.nk,0.0,+IloInfinity,ILOFLOAT);
+    spM.gamma = IloNumVarArray(env,d.nj,0.0,+IloInfinity,ILOFLOAT); 
+    spM.lambda = IloNumVarArray(env,d.njk,0.0,+IloInfinity,ILOFLOAT);
+    spM._coef_alfa = IloNumArray(env,d.nk);
+    spM._coef_gamma = IloNumArray(env,d.nj);
+    spM._coef_lambda = IloNumArray(env,d.njk);
+    spM.BigM = IloNumArray(env,d.ni);
+
+    //===============
+    //obj. function- spMof
+    //===============
+    //maximize ofspMl: sum{i in I}(dn[i] + dd[i])*u[i])
+    //                 - sum{k in K}B[k]*_z[k]*alfa[k]
+    //                 - sum{j in J}(Q[j]*_y[j])*gamma[j]
+    //                 - sum{j in J,k in K} B[k]*_y[j]*lambda[j,k];
+    IloExpr xpfo(env);
+    for(int i = 1; i <= d.ni; ++i){   
+        xpfo += (d.dn[i]+ d.dd[i])*spM.u[i-1];
+        
+    }
+    for(int k = 1; k <= d.nk; ++k){
+        xpfo -= spM.alfa[k-1];                               
+    }
+    for(int j = 1; j <= d.nj; ++j){
+        xpfo -= spM.gamma[j-1];
+        for(int k =1; k <= d.nk; ++k){
+            xpfo -= spM.lambda[(d.nj*(k-1)+j-1)];                           
+        }
+    }
+
+    spM.spMof = IloAdd(spM.mod, IloMaximize(env, xpfo));
+    xpfo.end();  
+    //===============
+    //restriction
+    //===============   
+    //r1spl{i in I, j in J}: u[i] - pi[j] <= c1[i,j];
+    for(int i = 1; i <= d.ni; ++i){                    
+        for(int j = 1; j <= d.nj; ++j){
+            IloExpr spr1(env);  
+            spr1 += spM.u[i-1];
+            spr1 -= spM.pi[j-1];
+            spr1 -= d.c1[i][j];
+            spM.mod.add(spr1 <= 0);
+            spr1.end();            
+        }
+    } 
+    //r2spl{ j in J, k in K}: pi[j] - alfa[k] - gamma[j] - lambda[j,k] <= c2[j,k];
+    for(int k = 1; k <= d.nk; ++k){                    
+        for(int j = 1; j <= d.nj; ++j){
+            IloExpr spr2(env);  
+            spr2 += spM.pi[j-1];
+            spr2 -= spM.alfa[k-1];
+            spr2 -= spM.gamma[j-1];
+            spr2 -= spM.lambda[d.nj*(k-1)+j-1];
+            spr2 -= d.c2[j][k];
+            spM.mod.add(spr2 <= 0);
+            spr2.end();            
+        }
+    }
+    
+}
+// ==============================
+//  function solver mp 
+// ==============================
+ void solve_mp(DAT &d, MP_CPX_DAT &mp){
+    mp.cplex.solve();                               
+    mp.lb=(double) mp.cplex.getObjValue();
+   
+    mp.cplex.getValues(mp._y,mp.y);
+    mp.cplex.getValues(mp._z,mp.z);   
+}
+// ==============================
+//  function solver spM
+// ==============================
+void solve_spM(DAT &d, MP_CPX_DAT &mp, SP_CPX_DAT &spM){
+
+    for(int k = 1; k <= d.nk; ++k ){                     
+        spM._coef_alfa[k-1] =  -1.0*d.B[k]*mp._z[k-1];
+    } 
+    for(int j = 1; j <= d.nj; ++j ){                     
+        spM._coef_gamma[j-1] =  -1.0*d.Q[j]*mp._y[j-1];
+        for(int k = 1; k <= d.nk; ++k ){                     
+            spM._coef_lambda[d.nj*(k-1) + j-1] =  -1.0*d.B[k]*mp._y[j-1];
+        }
+    }
+    spM.spMof.setLinearCoefs(spM.alfa, spM._coef_alfa);  
+    spM.spMof.setLinearCoefs(spM.gamma, spM._coef_gamma);  
+    spM.spMof.setLinearCoefs(spM.lambda, spM._coef_lambda);    
+    spM.cplex.solve();
+    if (spM.cplex.getStatus() != IloAlgorithm::Optimal){
+        cout << "Subproblem  spM:: " << spM.cplex.getStatus() << endl;
+        exit(1);
+    }
+    spM.cplex.getValues(spM.BigM, spM.u);   
+}
+
+void solve_sp(DAT &d, MP_CPX_DAT &mp, SP_CPX_DAT &sp, SP_CPX_DAT &spM){
+    sp.spof.setLinearCoefs(sp.alfa, spM._coef_alfa);  
+    sp.spof.setLinearCoefs(sp.gamma, spM._coef_gamma);  
+    sp.spof.setLinearCoefs(sp.lambda, spM._coef_lambda);  
+    for(int i = 1; i <= d.ni; ++i){
+        sp.constraintsBigM1[i-1].setLinearCoef(sp.g[i-1], -1.0*spM.BigM[i-1]);
+    }
+    
+    sp.cplex.solve();
+    if (sp.cplex.getStatus() != IloAlgorithm::Optimal){
+        cout << "Subproblem  :: " << sp.cplex.getStatus() << endl;
+        exit(1);
+    }
+    else{
+        sp.cplex.getValues(sp._u,sp.u);
+        sp.cplex.getValues(sp._w,sp.w);
+        sp.cplex.getValues(sp._alfa,sp.alfa);
+        sp.cplex.getValues(sp._gamma,sp.gamma);
+        sp.cplex.getValues(sp._lambda,sp.lambda);
+        sp.cplex.getValues(sp.g,sp._g); 
+        
+        for (int i = 1; i <= d.ni; ++i ){
+                mp.rhsd[i-1] =  -1.0*(d.dn[i] + d.dd[i]*sp._g[i-1]);
+            }
+        // ==============
+        // for ub
+        // ==============
+        mp.sup = (double) sp.cplex.getObjValue();
+        for (int j = 1; j <= d.nj; ++j){
+            mp.sup += d.f1[j] * mp._y[j-1];
+        }
+        for (int k = 1; k <= d.nk; ++k){
+            mp.sup += d.f2[k] * mp._z[k-1];  
+        }
+    }
+}
+// ==============================
+//  solution
+// ==============================
+
+void Print_solution(DAT &d,MP_CPX_DAT &mp, SP_CPX_DAT &sp){
+        double TempoporsegMaster = TimeMasterTotal/iter;
+        int ni = d.ni;
+        int gam = 100*d.Gamma/ni;
+        //===========              
+        // solution 
+        //===========   
+        FILE *arquivo2;
+        arquivo2=fopen("02-teste51-ccg-result-2stge-ro-cflp.txt","aw+");
+        if(arquivo2 == NULL){
+            printf("Não foi possivel abrir o arquivo2");
+            exit(0);
+        }
+        fprintf (arquivo2,"ccg,  nk = %3d, nj = %3d, ni = %3d, Gamma = %3d || %2s | %6.0f |%5.0f | %8.2f | %8.2f | %8.2f | %8.2f | %8.2f | %8.2f\n",d.nk, d.nj, d.ni , gam, d.name, iter , nobb, mp.lb, mp.ub, 100*mp.gap, TimeMasterTotal, TempoporsegMaster, totalTime);
+        fclose(arquivo2);
+}
+
