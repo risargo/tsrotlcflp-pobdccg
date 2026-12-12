@@ -11,79 +11,63 @@
 
 using namespace std;
 
-#include <ilcplex/ilocplex.h>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <sstream>
+// Generate the three manuscript-associated classes (legacy classes 3--5).
+// The original sampling distributions are retained.
+void writting_content(int nk, int nj, int ni, int Gamma, int classe,
+                      int type, int percentage);
 
-ILOSTLBEGIN;
-int nk;                        // potential facilities level two - factores
-int nj;                        // potential facilities level one - depots
-int ni;                        // customers
-vector <double> f1;            // fixed costs f_k - factores
-vector <double> f2;            // fixed costs f_j - depots
-vector <double> Q;             // capacity costs Q_j
-vector <double> B;             // capacity costs B_k
-vector <double> dd;            // nominal demand _d_i
-vector <double> dde;           // deviation demand ~d_i
-vector <vector<double> > c1;   // transportation costs c_jk
-vector <vector<double> > c2;   // transportation costs c_ij
-double Gamma;                  // uncertainty budge 
-double ex;
-char name[250];
-char buffer[1000];
-//======================================================
-//     
-//======================================================
-void help(const char * errormsg);
-void writting_content (int nk, int nj, int ni, int Gamma, int classe, int type);
-//===========================================================================
-//     
-//===========================================================================
-int main(int argc, char* argv[]){
-    if (argc < 1){
-        help("");
-    }  
-    //DAT d;
-    //======================
-    //      
-    //======================
-    //srand(15);
-    srand(70); //time(NULL) 30 40 70
-    int type =0; int classe = 0; float a = 0;
-    type = 5;
-    //for(int i =0; i < 5; ++i){
-        //classe = 0;
-        //type = type + 1;
-        for(int j = 2; j <= 5; ++j){
-            classe = classe +1; 
-            //a = 0;
-            //for(int k =0; k < 10; ++k){
-                //a = a + 0.1;
-                nk = 70;
-                nj = 70;
-                ni = 70;
-                Gamma = floor(1.0*ni);
-                cout << "Criando instâncias......" << type  <<classe << endl;
-                writting_content (nk,nj,ni,Gamma,classe,type);
-                cout << "Terminou ......" << endl;
-            //}
+static int parse_int(const char* arg, int minimum) {
+    size_t consumed = 0;
+    const string value(arg);
+    long long n = stoll(value, &consumed);
+    if (consumed != value.size() || n < minimum ||
+        n > numeric_limits<int>::max())
+        throw invalid_argument("Invalid integer: " + value);
+    return static_cast<int>(n);
+}
+
+int main(int argc, char* argv[]) {
+    try {
+        if (argc == 2 && string(argv[1]) == "--help") {
+            cout << "Usage: ./generator N [seed]\n"
+                 << "       ./generator K J I [seed]\n";
+            return 0;
         }
-    //}
-    return 0; 
-}
-//==============
-//
-//==============
-void help(const char * errormsg){
-    cout << errormsg << endl;
-    cout << "./exec [data file name] " << endl;
-    cout << endl;
-    exit(1); 
+        int nk, nj, ni, seed = 70;
+        if (argc == 2 || argc == 3) {
+            nk = nj = ni = parse_int(argv[1], 1);
+            if (argc == 3) seed = parse_int(argv[2], 0);
+        } else if (argc == 4 || argc == 5) {
+            nk = parse_int(argv[1], 1);
+            nj = parse_int(argv[2], 1);
+            ni = parse_int(argv[3], 1);
+            if (argc == 5) seed = parse_int(argv[4], 0);
+        } else {
+            throw invalid_argument("Usage: ./generator N [seed] or ./generator K J I [seed]");
+        }
+        srand(static_cast<unsigned>(seed));
+        for (int type = 1; type <= 5; ++type) {
+            for (int classe = 3; classe <= 5; ++classe) {
+                for (int percentage = 10; percentage <= 100; percentage += 10) {
+                    int Gamma = static_cast<int>((1LL * percentage * ni) / 100);
+                    writting_content(nk, nj, ni, Gamma, classe, type, percentage);
+                }
+            }
+        }
+        cout << "Generated 150 instances for " << nk << "-" << nj << "-" << ni
+             << " (seed " << seed << ").\n";
+        return 0;
+    } catch (const exception& e) {
+        cerr << "Error: " << e.what() << endl;
+        return 1;
+    }
 }
 
-//==============
-//
-//==============    
-void writting_content (int nk, int nj, int ni, int Gamma, int classe , int type){
-    char name[50];
+void writting_content (int nk, int nj, int ni, int Gamma, int classe, int type, int percentage){
     char buffer[1000];
 
 
@@ -98,19 +82,19 @@ void writting_content (int nk, int nj, int ni, int Gamma, int classe , int type)
     
     dd = vector <double> (ni);
     dde = vector <double> (ni);
-    f1 = vector <double> (nk);
-    f2 = vector <double> (nj);
+    f1 = vector <double> (nj);
+    f2 = vector <double> (nk);
     B =  vector <double> (nk);
     Q =  vector <double> (nj); 
     c1 = vector<vector <double > >(ni,vector<double>(nj));
     c2 = vector<vector <double > >(nj,vector<double>(nk));
     
-    int gamma2 = (Gamma*100)/ni;
-    sprintf(name, "class%d-%d-%d-%d-type0%d-gamma%d.txt",classe,nk,nj,ni,type,gamma2);
-    ofstream ofile(name);
-    if (!ofile.is_open()){
-        cout <<"couldn't find input file\n";
-    }
+    ostringstream filename;
+    filename << "class" << (classe - 2) << "-" << nk << "-" << nj << "-" << ni
+             << "-type" << setfill('0') << setw(2) << type
+             << "-gamma" << percentage << ".txt";
+    ofstream ofile(filename.str().c_str());
+    if (!ofile) throw runtime_error("Cannot open " + filename.str());
     ofile << nk << endl;
     ofile << nj << endl;
     ofile << ni << endl;
@@ -412,4 +396,6 @@ void writting_content (int nk, int nj, int ni, int Gamma, int classe , int type)
         cout << "O valor nao corresponde a uma classe!" << endl;
     }  
 
+    ofile.close();
+    if (!ofile) throw runtime_error("Cannot write " + filename.str());
 }
